@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import {
+  CODE,
   MAILCAGE_VERSION,
   MailCageError,
   validateEmailAddress,
@@ -11,7 +12,7 @@ import {
   auditMailPolicy
 } from '../src/index.mjs';
 
-const BIDI_OR_FORMAT_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+const BIDI_OR_FORMAT_RE = /[\p{Cf}\u2028\u2029]/u;
 const CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/;
 
 function neutralizeString(value) {
@@ -56,9 +57,22 @@ function usage() {
   ].join('\n');
 }
 
+const CLI_MAX_STDIN_BYTES = 65536;
+
 async function readStdin() {
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+  let totalBytes = 0;
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.from(chunk);
+    totalBytes += buffer.length;
+    if (totalBytes > CLI_MAX_STDIN_BYTES) {
+      throw new MailCageError(CODE.RESOURCE_LIMIT, 'standard input exceeds the CLI byte limit', {
+        limit: CLI_MAX_STDIN_BYTES,
+        actual: totalBytes
+      });
+    }
+    chunks.push(buffer);
+  }
   return Buffer.concat(chunks).toString('utf8');
 }
 

@@ -12,7 +12,6 @@ const validBoundaries = [
   'abc',
   '123',
   'boundary-abc',
-  '----boundary',
   'a.b',
   'a/b',
   'a:b',
@@ -77,7 +76,10 @@ const invalidBoundaries = [
   'bad}boundary',
   'bad|boundary',
   'éboundary',
-  'boundary\u202e'
+  'boundary\u202e',
+  '--boundary',
+  'boundary--',
+  '----boundary'
 ];
 for (const boundary of invalidBoundaries) {
   test('invalid MIME boundary rejected: ' + JSON.stringify(boundary), () => {

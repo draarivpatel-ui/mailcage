@@ -96,7 +96,7 @@ The strict safe subset enforces these boundaries:
 - Control characters, bidirectional overrides, format controls, and unpaired surrogates are rejected.
 - Non-ASCII local parts are rejected.
 
-Unicode domain labels are normalized to punycode with an internal RFC 3492 implementation. Punycode labels, internationalized labels, mixed-script labels, and scripts with common Latin lookalike characters are reported. Mixed-script labels are errors by default. This is a detection heuristic built from Unicode script classification, not a confusable-character database.
+Unicode domain labels are normalized to lowercase canonical punycode with an internal RFC 3492 implementation. Punycode labels must decode to canonical, lowercase, compatibility-stable labels made from letters, marks, numbers, and interior hyphens. Punycode labels, internationalized labels, mixed-script labels, and scripts with common Latin lookalike characters are reported. Mixed-script labels are errors by default. This is a detection heuristic built from Unicode script classification, not a confusable-character database.
 
 Display-name parsing detects angle-bracket mismatch, repeated angle-bracket addresses, unsafe encoded words, bidirectional spoofing, and email-like display names that differ from the actual address.
 
@@ -125,6 +125,7 @@ const encoded = encodeHeaderWord('Grüße');
 - Duplicate `From`, `Sender`, `Reply-To`, `Return-Path`, `Subject`, `Message-ID`, `Date`, `MIME-Version`, and `Content-Type` headers
 - Malformed, overlong, unsupported-charset, non-canonical, or control-bearing RFC 2047 encoded words
 - Invalid or overlong header names and values
+- Header names such as `__proto__` or `constructor` that collide with dangerous JavaScript object properties
 - Excessive header count and total header bytes
 
 `sanitizeHeaderValue` is a neutralizer, not a validator. It removes bidirectional and format controls, replaces line breaks and other controls with whitespace, collapses whitespace, removes unsafe encoded words, truncates to the configured byte bound, and returns a string. Use `auditHeaders` when the security decision must be explicit rather than silent.
@@ -141,7 +142,7 @@ sanitizeContentDispositionFilename('../../invoice.pdf.exe'); // invoice.pdf_exe
 sanitizeContentDispositionFilename('NUL.txt'); // _NUL.txt
 ```
 
-The boundary validator uses a strict RFC 2046 boundary safe alphabet, rejects whitespace and parameter-breaking characters, and enforces the configured length limit. The filename sanitizer removes controls and bidirectional formatting, strips POSIX and Windows path traversal, replaces header parameter breakout characters, neutralizes executable final extensions, avoids Windows device names, trims Windows-hostile edge characters, and applies a byte bound.
+The boundary validator uses a strict RFC 2046 boundary safe alphabet, rejects whitespace and parameter-breaking characters, rejects leading or trailing double-hyphen delimiter collision shapes, and enforces the configured length limit. The filename sanitizer removes controls and bidirectional formatting, strips POSIX and Windows path traversal, replaces header parameter breakout characters, neutralizes executable final extensions, avoids Windows device names, trims Windows-hostile edge characters, and applies a byte bound.
 
 ## Offline SPF auditing
 
@@ -152,7 +153,7 @@ const report = auditSpfRecord('v=spf1 include:_spf.example.com mx -all');
 console.log(report.parsed.lookupCount); // 2
 ```
 
-The SPF parser understands `all`, `include`, `a`, `mx`, `ptr`, `ip4`, `ip6`, `exists`, `redirect`, `exp`, qualifiers, and dual CIDR suffixes. It validates IPv4 and IPv6 syntax, domain-spec shape, macro shape, duplicate mechanisms, modifier misuse, unreachable mechanisms, redirect and `all` conflicts, and malformed terms.
+The SPF parser understands `all`, `include`, `a`, `mx`, `ptr`, `ip4`, `ip6`, `exists`, `redirect`, `exp`, qualifiers, and dual CIDR suffixes. It validates IPv4 and IPv6 syntax, domain-spec shape, macro shape, duplicate mechanisms, modifier misuse, unreachable mechanisms, redirect and `all` conflicts, and malformed terms. Macro transformers must be nonzero when digits are present. Because mailcage audits the presented record offline and never fetches explanation text, the `c`, `r`, and `t` macro letters that RFC 7208 reserves for explanation text are rejected in record domain specifications.
 
 The static lookup counter applies the RFC 7208 ten-lookup limit to `include`, `a`, `mx`, `ptr`, `exists`, and `redirect`. Because mailcage is offline by design, it does not resolve `include` or `redirect` targets. The count is therefore a static count for the presented record, not a recursive resolver result.
 
@@ -166,7 +167,7 @@ import { auditDmarcRecord } from 'mailcage';
 auditDmarcRecord('v=DMARC1; p=reject; rua=mailto:dmarc@example.com');
 ```
 
-The DMARC parser validates `v`, `p`, `sp`, `pct`, `adkim`, `aspf`, `rua`, `ruf`, `fo`, `rf`, and `ri`. It flags `p=none`, `pct` below 100, missing aggregate report URIs, malformed `mailto:` URIs, duplicate tags, unknown tags, invalid alignment values, invalid failure-option values, weak subdomain policies, and malformed tag syntax.
+The DMARC parser validates `v`, `p`, `sp`, `pct`, `adkim`, `aspf`, `rua`, `ruf`, `fo`, `rf`, and `ri`. It flags `p=none`, `pct` below 100, missing aggregate report URIs, malformed `mailto:` URIs, empty report URI or format tags, report size values above the RFC unsigned 64-bit limit, duplicate tags, unknown tags, invalid alignment values, invalid failure-option values, weak subdomain policies, and malformed tag syntax.
 
 ## Offline DKIM key auditing
 
@@ -176,7 +177,7 @@ import { auditDkimRecord } from 'mailcage';
 auditDkimRecord('v=DKIM1; k=rsa; p=MIIBIjANBg...');
 ```
 
-The DKIM parser validates duplicate and unknown tags, `v=DKIM1`, key type, service type, hash algorithms, flags, and public key material. Empty `p=` is recognized as key revocation. RSA keys are decoded as strict canonical base64 and inspected as DER `RSAPublicKey` or `SubjectPublicKeyInfo` when possible. Moduli below 2048 bits are flagged. If the DER shape is unusual, a length-based weak-key fallback still catches clearly short RSA key material. `t=y` test mode and SHA-1 hash use are flagged.
+The DKIM parser validates duplicate and unknown tags, `v=DKIM1`, key type, service type, hash algorithms, flags, and public key material. Empty `p=` is recognized as key revocation. RSA keys are decoded as strict canonical base64 and inspected as DER `RSAPublicKey` or `SubjectPublicKeyInfo` when possible. Moduli below 2048 bits are flagged. Ed25519 public keys must decode to exactly 32 bytes. If the DER shape is unusual, a length-based weak-key fallback still catches clearly short RSA key material. `t=y` test mode and SHA-1 hash use are flagged.
 
 ## Integrated policy audit
 
@@ -227,7 +228,7 @@ Exit codes:
 - `1`: input is unsafe
 - `2`: usage error or command-line failure
 
-`--strict` makes warning findings fail the safe gate. `--json` emits a machine-readable report. User-controlled C0, C1, and bidirectional or format controls are neutralized in diagnostic output.
+`--strict` makes warning findings fail the safe gate. `--json` emits a machine-readable report. Standard input is bounded at 65536 bytes. User-controlled C0, C1, and bidirectional or format controls are neutralized in diagnostic output.
 
 ## API summary
 

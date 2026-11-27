@@ -23,6 +23,7 @@ const MAILCAGE_ERROR_CODES = Object.freeze({
   SMTP_SMUGGLING: 'MAILCAGE_SMTP_SMUGGLING',
   BARE_LINE_BREAK: 'MAILCAGE_BARE_LINE_BREAK',
   HEADER_NAME_INVALID: 'MAILCAGE_HEADER_NAME_INVALID',
+  HEADER_NAME_FORBIDDEN: 'MAILCAGE_HEADER_NAME_FORBIDDEN',
   HEADER_NAME_TOO_LONG: 'MAILCAGE_HEADER_NAME_TOO_LONG',
   HEADER_VALUE_INVALID: 'MAILCAGE_HEADER_VALUE_INVALID',
   HEADER_VALUE_TOO_LONG: 'MAILCAGE_HEADER_VALUE_TOO_LONG',
@@ -195,9 +196,24 @@ const textDecoder = new TextDecoder('utf-8', { fatal: true });
 const ASCII_PRINTABLE_RE = /^[\x20-\x7E]*$/;
 const CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/;
 const CR_OR_LF_RE = /[\r\n]/;
-const BIDI_OR_FORMAT_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+const BIDI_OR_FORMAT_RE = /[\p{Cf}\u2028\u2029]/u;
 const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const ATOM_TEXT_RE = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+$/;
+const FORBIDDEN_PROTOTYPE_HEADER_NAMES = new Set([
+  '__proto__',
+  'prototype',
+  'constructor',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  'tolocalestring',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__'
+]);
 const SECURITY_SENSITIVE_HEADERS = new Set([
   'from',
   'sender',
@@ -209,7 +225,7 @@ const SECURITY_SENSITIVE_HEADERS = new Set([
   'mime-version',
   'content-type'
 ]);
-const SMTP_SMUGGLING_RE = /(?:^|[\r\n])(?:\.[\r\n]+)?[ \t]*(?:MAIL[ \t]+FROM|RCPT[ \t]+TO|DATA|RSET|EHLO|HELO|QUIT|VRFY|EXPN|NOOP)\b/i;
+const SMTP_SMUGGLING_RE = /(?:^|[\r\n])(?:\.[\r\n]+)?[ \t]*(?:(?:MAIL[ \t]+FROM|RCPT[ \t]+TO)[ \t]*:|(?:EHLO|HELO|VRFY|EXPN)[ \t]+[^\r\n]|(?:DATA|RSET|QUIT|NOOP)(?=[ \t]*(?:[\r\n]|$)))/i;
 const DOT_BREAK_SMUGGLING_RE = /[\r\n]\.[\r\n]/;
 
 function utf8Length(value) {
@@ -552,6 +568,10 @@ function validateEncodedWordToken(token) {
   return { ok: true, decoded, charset: normalizedCharset, encoding: encoding.toUpperCase() };
 }
 
+function isForbiddenPrototypeHeaderName(name) {
+  return typeof name === 'string' && FORBIDDEN_PROTOTYPE_HEADER_NAMES.has(name.toLowerCase());
+}
+
 function scanEncodedWords(value, findings, details) {
   let searchFrom = 0;
   while (searchFrom < value.length) {
@@ -615,6 +635,9 @@ function validateHeaderName(name, options) {
         limit: opts.maxHeaderNameLength,
         actual: name.length
       }));
+    }
+    if (isForbiddenPrototypeHeaderName(name)) {
+      findings.push(makeFinding(ERROR.HEADER_NAME_FORBIDDEN, 'error', 'header name collides with a dangerous JavaScript object property', { value: name }));
     }
     if (!HEADER_NAME_RE.test(name)) {
       findings.push(makeFinding(ERROR.HEADER_NAME_INVALID, 'error', 'header name is not an RFC token', { value: name }));
@@ -809,6 +832,8 @@ function auditHeaders(headers, options) {
     const details = { header: entry.name, index: entry.index };
     if (typeof entry.name !== 'string' || entry.name.length === 0 || !HEADER_NAME_RE.test(entry.name)) {
       findings.push(makeFinding(ERROR.HEADER_NAME_INVALID, 'error', 'header name is empty, not a string, or not an RFC token', details));
+    } else if (isForbiddenPrototypeHeaderName(entry.name)) {
+      findings.push(makeFinding(ERROR.HEADER_NAME_FORBIDDEN, 'error', 'header name collides with a dangerous JavaScript object property', details));
     } else {
       if (entry.name.length > opts.maxHeaderNameLength) {
         findings.push(makeFinding(ERROR.HEADER_NAME_TOO_LONG, 'error', 'header name exceeds the configured length limit', Object.assign({
@@ -1022,6 +1047,10 @@ function addPolicyFinding(findings, enabled, errorCode, errorSeverity, warningSe
   findings.push(makeFinding(errorCode, enabled ? errorSeverity : warningSeverity, message, details));
 }
 
+function simpleUnicodeLowercase(value) {
+  return Array.from(value).map((char) => char.toLowerCase()).join('');
+}
+
 function inspectDomainName(domain, findings, opts, details) {
   if (domain.length === 0) {
     findings.push(makeFinding(ERROR.EMPTY_DOMAIN, 'error', 'domain is empty', details));
@@ -1069,6 +1098,19 @@ function inspectDomainName(domain, findings, opts, details) {
           findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'punycode domain label does not decode', labelDetails));
         } else {
           unicodeLabel = decoded.normalize('NFC');
+          const reencoded = punycodeEncodeLabel(unicodeLabel);
+          if (reencoded === null || 'xn--' + reencoded !== label.toLowerCase()) {
+            findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'punycode domain label is not the canonical encoding of its decoded label', labelDetails));
+          }
+          if (!unicodeLabelCharactersValid(unicodeLabel)) {
+            findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'decoded punycode label contains characters outside letters, marks, numbers, and interior hyphens', labelDetails));
+          }
+          if (unicodeLabel !== simpleUnicodeLowercase(unicodeLabel)) {
+            findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'decoded punycode label is not lowercase-normalized', labelDetails));
+          }
+          if (unicodeLabel.normalize('NFKC') !== unicodeLabel) {
+            findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'decoded punycode label contains compatibility-sensitive Unicode characters', labelDetails));
+          }
           if (Array.from(unicodeLabel).some((char) => char.codePointAt(0) >= 128)) hasUnicode = true;
         }
         addPolicyFinding(
@@ -1089,7 +1131,12 @@ function inspectDomainName(domain, findings, opts, details) {
       if (label.startsWith('-') || label.endsWith('-')) {
         findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'Unicode domain label starts or ends with a hyphen', labelDetails));
       }
-      const encoded = punycodeEncodeLabel(label.normalize('NFC'));
+      const normalizedUnicodeLabel = simpleUnicodeLowercase(label.normalize('NFC')).normalize('NFC');
+      if (normalizedUnicodeLabel.normalize('NFKC') !== normalizedUnicodeLabel) {
+        findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'Unicode domain label contains compatibility-sensitive characters', labelDetails));
+      }
+      unicodeLabel = normalizedUnicodeLabel;
+      const encoded = punycodeEncodeLabel(normalizedUnicodeLabel);
       if (encoded === null || encoded.length === 0 || encoded.length > 63) {
         findings.push(makeFinding(ERROR.DOMAIN_LABEL_SYNTAX, 'error', 'Unicode domain label cannot be represented as a valid punycode label', labelDetails));
       } else {
@@ -1159,24 +1206,38 @@ function inspectDomainName(domain, findings, opts, details) {
 function decodeDisplayEncodedWords(value) {
   let output = '';
   let cursor = 0;
+  let previousEncodedWord = false;
   while (cursor < value.length) {
     const start = value.indexOf('=?', cursor);
     if (start === -1) {
       output += value.slice(cursor);
       break;
     }
-    output += value.slice(cursor, start);
+    const between = value.slice(cursor, start);
     const end = value.indexOf('?=', start + 2);
     if (end === -1) {
-      output += value.slice(start);
+      output += between + value.slice(start);
       break;
     }
     const token = value.slice(start, end + 2);
     const result = validateEncodedWordToken(token);
+    const whitespaceOnly = /^[ \t]*$/.test(between);
+    const joinAcrossWhitespace = result.ok && previousEncodedWord && between.length > 0 && whitespaceOnly;
+    if (!joinAcrossWhitespace) output += between;
     output += result.ok ? result.decoded : token;
+    previousEncodedWord = result.ok;
     cursor = end + 2;
   }
   return output;
+}
+
+const DISPLAY_ADDRESS_LIKE_RE = /[\p{L}\p{N}!#$%&'*+/=?^_`{|}~-]+(?:\.[\p{L}\p{N}!#$%&'*+/=?^_`{|}~-]+)*@[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?(?:\.[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?)*/gu;
+
+function displayAddressCompareValue(value) {
+  const scratchFindings = [];
+  const core = inspectAddressCore(value, scratchFindings, MAILCAGE_DEFAULT_POLICY);
+  if (core) return core.canonical;
+  return value.normalize('NFKC').toLowerCase();
 }
 
 function parseDisplayName(raw, findings, opts, actualAddress) {
@@ -1222,10 +1283,11 @@ function parseDisplayName(raw, findings, opts, actualAddress) {
     return null;
   }
   const decoded = decodeDisplayEncodedWords(display);
-  const addressLike = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
-  const matches = decoded.match(addressLike) || [];
+  DISPLAY_ADDRESS_LIKE_RE.lastIndex = 0;
+  const matches = decoded.match(DISPLAY_ADDRESS_LIKE_RE) || [];
+  const actualCompareValue = displayAddressCompareValue(actualAddress);
   for (const candidate of matches) {
-    if (candidate.toLowerCase() !== actualAddress.toLowerCase()) {
+    if (displayAddressCompareValue(candidate) !== actualCompareValue) {
       addPolicyFinding(
         findings,
         opts.rejectDisplayNameSpoofing,
@@ -1403,9 +1465,12 @@ function normalizeEmailAddress(input, options) {
 const MIME_BOUNDARY_SAFE_RE = /^[A-Za-z0-9'()+_,\-./:=?]+$/;
 const WINDOWS_RESERVED_FILENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const EXECUTABLE_EXTENSIONS = new Set([
-  'exe', 'bat', 'cmd', 'com', 'scr', 'pif', 'msi', 'msp', 'ps1', 'psm1', 'psd1',
-  'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh', 'hta', 'cpl', 'dll', 'lnk', 'reg',
-  'jar', 'apk', 'app', 'sh', 'command', 'workflow'
+  'exe', 'bat', 'cmd', 'com', 'scr', 'pif', 'msi', 'msp', 'mst', 'msix', 'msixbundle',
+  'appx', 'appxbundle', 'ps1', 'psm1', 'psd1', 'ps1xml', 'ps2', 'ps2xml', 'psc1', 'psc2',
+  'vbs', 'vbe', 'vb', 'vbp', 'js', 'jse', 'ws', 'wsf', 'wsh', 'wsc', 'hta', 'cpl', 'dll',
+  'lnk', 'reg', 'inf', 'ins', 'isp', 'scf', 'sct', 'shb', 'shs', 'msc', 'msh', 'msh1',
+  'msh2', 'mshxml', 'msh1xml', 'msh2xml', 'application', 'appref-ms', 'settingcontent-ms',
+  'library-ms', 'jar', 'apk', 'app', 'sh', 'command', 'workflow', 'sys', 'ocx', 'xbap'
 ]);
 
 function validateMimeBoundary(boundary, options) {
@@ -1426,6 +1491,9 @@ function validateMimeBoundary(boundary, options) {
     }
     if (!MIME_BOUNDARY_SAFE_RE.test(boundary)) {
       findings.push(makeFinding(ERROR.MIME_BOUNDARY_CHARACTER, 'error', 'MIME boundary contains whitespace, quotes, semicolons, controls, or characters outside the strict boundary alphabet'));
+    }
+    if (boundary.startsWith('--') || boundary.endsWith('--')) {
+      findings.push(makeFinding(ERROR.MIME_BOUNDARY_CHARACTER, 'error', 'MIME boundary starts or ends with a double hyphen delimiter collision shape'));
     }
     if (boundary.length > 0 && boundary.endsWith(' ')) {
       findings.push(makeFinding(ERROR.MIME_BOUNDARY_CHARACTER, 'error', 'MIME boundary ends with whitespace'));
@@ -1497,8 +1565,11 @@ function precheckRecord(record, invalidCode, findings, opts, label) {
       limit: opts.maxRecordLength,
       actual: utf8Length(record)
     }));
+    return null;
   }
+  const safetyFindingCount = findings.length;
   scanUnicodeSafety(record, 'record', findings, {});
+  if (findings.slice(safetyFindingCount).some((finding) => finding.severity === 'error' || finding.severity === 'critical')) return null;
   return record.trim();
 }
 
@@ -1521,7 +1592,9 @@ function stripSpfMacros(value) {
     const close = value.indexOf('}', index + 2);
     if (close === -1) return null;
     const body = value.slice(index + 2, close);
-    if (!/^[slodiphvrt][0-9]*r?[.,/_+\-=]*$/i.test(body) && !/^[slodiphvrt][0-9]*[.,/_+\-=]*$/i.test(body)) return null;
+    const macroMatch = /^([slodiphv])([0-9]*)([rR]?)([.,/_+\-=]*)$/i.exec(body);
+    if (!macroMatch) return null;
+    if (macroMatch[2].length > 0 && /^0+$/.test(macroMatch[2])) return null;
     output += 'x';
     index = close;
   }
@@ -1643,9 +1716,14 @@ function parseDualCidrSuffix(rest) {
       remaining = '';
     } else {
       cidr4 = parseCidrText(text.slice(0, second), 32);
-      const v6text = text.slice(second + 2);
-      cidr6 = parseCidrText(v6text, 128);
-      if (cidr4 === null || cidr6 === null) malformed = true;
+      if (text[second + 1] !== '/') {
+        malformed = true;
+      } else {
+        const v6text = text.slice(second + 2);
+        cidr6 = parseCidrText(v6text, 128);
+        if (cidr6 === null) malformed = true;
+      }
+      if (cidr4 === null) malformed = true;
       remaining = '';
     }
   }
@@ -1974,9 +2052,13 @@ function validateDmarcUriList(value, tag, findings) {
       findings.push(makeFinding(ERROR.DMARC_URI_INVALID, 'error', 'DMARC mailto URI does not contain a strict bare email address', Object.assign({ value: uri }, details)));
       continue;
     }
-    if (size !== null && (!/^[0-9]+[kKmMgGtT]?$/.test(size) || Number(size.replace(/[kKmMgGtT]$/, '')) <= 0)) {
-      findings.push(makeFinding(ERROR.DMARC_URI_INVALID, 'error', 'DMARC mailto URI size suffix is malformed', Object.assign({ value: uri }, details)));
-      continue;
+    if (size !== null) {
+      const sizeDigits = size.replace(/[kKmMgGtT]$/, '');
+      const sizeIsUint64 = /^[0-9]+$/.test(sizeDigits) && BigInt(sizeDigits) <= 18446744073709551615n;
+      if (!/^[0-9]+[kKmMgGtT]?$/.test(size) || Number(sizeDigits) <= 0 || !sizeIsUint64) {
+        findings.push(makeFinding(ERROR.DMARC_URI_INVALID, 'error', 'DMARC mailto URI size suffix is malformed or exceeds the unsigned 64-bit limit', Object.assign({ value: uri }, details)));
+        continue;
+      }
     }
     parsed.push({ uri, address, size });
   }
@@ -2061,8 +2143,13 @@ function auditDmarcRecord(record, options) {
     } else {
       parsedUris.rua = validateDmarcUriList(tags.rua, 'rua', findings);
     }
-    if (Object.prototype.hasOwnProperty.call(tags, 'ruf') && tags.ruf.length > 0) {
-      parsedUris.ruf = validateDmarcUriList(tags.ruf, 'ruf', findings);
+    if (Object.prototype.hasOwnProperty.call(tags, 'ruf')) {
+      if (tags.ruf.length === 0) {
+        syntaxValid = false;
+        findings.push(makeFinding(ERROR.DMARC_URI_INVALID, 'error', 'DMARC forensic report URI tag is present but empty'));
+      } else {
+        parsedUris.ruf = validateDmarcUriList(tags.ruf, 'ruf', findings);
+      }
     }
     if (Object.prototype.hasOwnProperty.call(tags, 'fo')) {
       const parts = tags.fo.split(':');
@@ -2074,7 +2161,10 @@ function auditDmarcRecord(record, options) {
     }
     if (Object.prototype.hasOwnProperty.call(tags, 'rf')) {
       const parts = tags.rf.split(':');
-      if (parts.length === 0 || parts.some((part) => part !== 'afrf')) {
+      if (tags.rf.length === 0) {
+        syntaxValid = false;
+        findings.push(makeFinding(ERROR.DMARC_TAG_VALUE_INVALID, 'error', 'DMARC rf report format tag is present but empty', { value: tags.rf }));
+      } else if (parts.some((part) => part !== 'afrf')) {
         findings.push(makeFinding(ERROR.DMARC_TAG_VALUE_INVALID, 'warning', 'DMARC rf tag contains a report format other than afrf', { value: tags.rf }));
       }
     }
@@ -2215,8 +2305,9 @@ function auditDkimRecord(record, options) {
         } else if (modulusBits < 2048) {
           findings.push(makeFinding(ERROR.DKIM_WEAK_RSA_KEY, 'warning', 'DKIM RSA modulus is smaller than 2048 bits', { actual: modulusBits }));
         }
-      } else if (keyType === 'ed25519' && keyBytes.length < 32) {
-        findings.push(makeFinding(ERROR.DKIM_TAG_VALUE_INVALID, 'warning', 'DKIM Ed25519 public key material is shorter than 32 bytes', { actual: keyBytes.length }));
+      } else if (keyType === 'ed25519' && keyBytes.length !== 32) {
+        syntaxValid = false;
+        findings.push(makeFinding(ERROR.DKIM_TAG_VALUE_INVALID, 'error', 'DKIM Ed25519 public key material must decode to exactly 32 bytes', { actual: keyBytes.length }));
       }
     }
     if (Object.prototype.hasOwnProperty.call(tags, 't')) {

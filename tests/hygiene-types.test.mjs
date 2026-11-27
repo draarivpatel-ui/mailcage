@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { MAILCAGE_ERROR_CODES } from '../src/index.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -124,6 +125,14 @@ test('types declare strict report and option interfaces', () => {
   const text = fs.readFileSync(path.join(root, 'types', 'index.d.ts'), 'utf8');
   for (const name of ['MailCageOptions', 'ResolvedMailCageOptions', 'MailCageFinding', 'MailCageReport', 'EmailAddressReport', 'HeaderAuditReport', 'SpfAuditReport', 'DmarcAuditReport', 'DkimAuditReport', 'MailPolicyReport']) {
     assert.equal(text.includes('interface ' + name), true, name);
+  }
+});
+
+test('types declare every runtime error code', () => {
+  const text = fs.readFileSync(path.join(root, 'types', 'index.d.ts'), 'utf8');
+  for (const key of Object.keys(MAILCAGE_ERROR_CODES)) {
+    assert.equal(text.includes('readonly ' + key + ':'), true, key);
+    assert.equal(text.includes("'" + MAILCAGE_ERROR_CODES[key] + "'"), true, key);
   }
 });
 
