@@ -1,0 +1,74 @@
+{
+  "name": "mailcage",
+  "version": "1.0.0",
+  "description": "Zero-dependency email security validation, header-injection defense, and offline SPF/DMARC/DKIM policy auditing",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/draarivpatel-ui/mailcage.git"
+  },
+  "homepage": "https://github.com/draarivpatel-ui/mailcage#readme",
+  "bugs": {
+    "url": "https://github.com/draarivpatel-ui/mailcage/issues"
+  },
+  "type": "module",
+  "main": "./cjs/index.cjs",
+  "module": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs",
+      "require": "./cjs/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "mailcage": "bin/mailcage.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "cjs",
+    "types",
+    "examples",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:cjs": "node scripts/build-cjs.mjs",
+    "check:cjs": "node scripts/build-cjs.mjs --check",
+    "smoke": "node scripts/cli-smoke.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "prepack": "node scripts/build-cjs.mjs --check"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "security",
+    "email",
+    "email-validation",
+    "header-injection",
+    "smtp-smuggling",
+    "cwe-93",
+    "rfc2047",
+    "mime",
+    "spf",
+    "dmarc",
+    "dkim",
+    "homograph",
+    "idn",
+    "punycode",
+    "zero-dependency",
+    "nodejs"
+  ],
+  "author": "draarivpatel-ui",
+  "license": "MIT",
+  "sideEffects": false,
+  "dependencies": {},
+  "devDependencies": {}
+}
